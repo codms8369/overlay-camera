@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>겹쳐 찍기</title>
+<style>
+:root{--bg:#f3f1ee;--panel:#fff;--ink:#1d1b19;--sub:#6b6560;--line:#d9d4ce;--accent:#1f6f5c;--on:#fff;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#141311;--panel:#201e1b;--ink:#f1ede8;--sub:#a29b93;--line:#37332e;--accent:#5fc4a8;--on:#0c1a16}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#141311;--panel:#201e1b;--ink:#f1ede8;--sub:#a29b93;--line:#37332e;--accent:#5fc4a8;--on:#0c1a16}
+html{height:100%;scroll-padding-top:env(safe-area-inset-top,0px)}
+body{height:100%;margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",sans-serif;display:flex;flex-direction:column}
+#wrap{flex:1;min-height:0;display:grid;place-items:center;padding:10px}
+#stage{position:relative;background:#000;border-radius:14px;overflow:hidden;touch-action:none;width:300px;height:400px}
+#cam{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#cam.mirror{transform:scaleX(-1)}
+#ov{position:absolute;transform:translate(-50%,-50%);pointer-events:none;user-select:none;max-width:none}
+#msg{position:absolute;inset:0;display:grid;place-items:center;padding:24px;text-align:center;color:#eee;font-size:15px}
+#panel{background:var(--panel);border-top:1px solid var(--line);padding:12px 16px 14px;display:grid;gap:10px}
+.row{display:grid;grid-template-columns:4.5em 1fr 3em;align-items:center;gap:10px;font-size:14px;color:var(--sub)}
+.row output{text-align:right;color:var(--ink)}
+input[type=range]{width:100%;accent-color:var(--accent)}
+.bar{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.btn{font:inherit;font-size:14px;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:10px;padding:9px 14px;cursor:pointer}
+.btn:focus-visible,#shot:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.btn.main{background:var(--accent);color:var(--on);border-color:var(--accent)}
+#shot{width:68px;height:68px;border-radius:50%;border:4px solid var(--accent);background:var(--panel);box-shadow:inset 0 0 0 4px var(--panel);background-clip:padding-box;cursor:pointer;position:relative}
+#shot::after{content:"";position:absolute;inset:6px;border-radius:50%;background:var(--accent)}
+#shot:active::after{inset:9px}
+label.chk{font-size:14px;color:var(--sub);display:flex;gap:6px;align-items:center}
+#res{position:fixed;inset:0;background:rgba(0,0,0,.86);display:grid;grid-template-rows:1fr auto;gap:12px;padding:calc(14px + env(safe-area-inset-top,0px)) 14px calc(14px + env(safe-area-inset-bottom,0px))}
+#res[hidden]{display:none}
+#res img{max-width:100%;max-height:100%;margin:auto;border-radius:10px;min-height:0;object-fit:contain;width:100%;height:100%}
+#res p{margin:0 0 8px;color:#ccc;font-size:14px;text-align:center}
+#res .bar{justify-content:center}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="stage">
+    <video id="cam" playsinline muted autoplay></video>
+    <img id="ov" alt="" hidden>
+    <div id="msg">카메라를 켜는 중입니다.</div>
+  </div>
+</div>
+
+<div id="panel">
+  <div class="row"><span>투명도</span><input id="op" type="range" min="0" max="100" value="50" aria-label="투명도"><output id="opv">50%</output></div>
+  <div class="row"><span>크기</span><input id="sz" type="range" min="10" max="150" value="80" aria-label="사진 크기"><output id="szv">80%</output></div>
+  <div class="bar">
+    <label class="btn main" for="file" style="cursor:pointer">사진 고르기</label>
+    <input id="file" type="file" accept="image/*" hidden>
+    <button id="shot" aria-label="촬영"></button>
+    <button id="flip" class="btn">카메라 전환</button>
+  </div>
+  <label class="chk"><input id="inc" type="checkbox" checked> 촬영할 때 겹친 사진도 함께 넣기</label>
+</div>
+
+<div id="res" hidden>
+  <img id="out" alt="촬영한 사진">
+  <div>
+    <p id="hint">사진을 길게 누르면 저장할 수 있습니다.</p>
+    <div class="bar"><button id="share" class="btn main">공유·저장</button><button id="close" class="btn">닫기</button></div>
+  </div>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+const cam=$('cam'),ov=$('ov'),stage=$('stage'),msg=$('msg');
+let facing='environment',stream=null,img=null,px=.5,py=.5,blob=null;
+let ar=3/4;
+
+function fit(){
+  const w=$('wrap'),cw=w.clientWidth-20,ch=w.clientHeight-20;
+  let W=cw,H=W/ar;
+  if(H>ch){H=ch;W=H*ar}
+  stage.style.width=W+'px';stage.style.height=H+'px';
+}
+addEventListener('resize',fit);
+
+async function start(){
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  msg.hidden=false;msg.textContent='카메라를 켜는 중입니다.';
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:1920},height:{ideal:1080}},audio:false});
+    cam.srcObject=stream;
+    cam.classList.toggle('mirror',facing==='user');
+    await cam.play();
+    ar=cam.videoWidth/cam.videoHeight||ar;fit();
+    msg.hidden=true;
+  }catch(e){
+    msg.hidden=false;
+    msg.textContent='카메라를 사용할 수 없습니다. 브라우저의 카메라 권한을 허용해 주세요. 그래도 안 되면 이 페이지를 새 탭이나 브라우저에서 직접 열어 보세요.';
+  }
+}
+
+function layout(){
+  if(!img)return;
+  const W=stage.clientWidth,w=$('sz').value/100*W;
+  ov.style.width=w+'px';
+  ov.style.left=px*100+'%';ov.style.top=py*100+'%';
+  ov.style.opacity=$('op').value/100;
+}
+$('op').oninput=e=>{$('opv').textContent=e.target.value+'%';layout()};
+$('sz').oninput=e=>{$('szv').textContent=e.target.value+'%';layout()};
+
+$('file').onchange=e=>{
+  const f=e.target.files[0];if(!f)return;
+  const im=new Image();
+  im.onload=()=>{img=im;ov.src=im.src;ov.hidden=false;px=.5;py=.5;layout()};
+  im.src=URL.createObjectURL(f);
+};
+
+let drag=null;
+stage.addEventListener('pointerdown',e=>{if(!img)return;stage.setPointerCapture(e.pointerId);drag={x:e.clientX,y:e.clientY,px,py}});
+stage.addEventListener('pointermove',e=>{
+  if(!drag)return;
+  const r=stage.getBoundingClientRect();
+  px=Math.min(1.2,Math.max(-.2,drag.px+(e.clientX-drag.x)/r.width));
+  py=Math.min(1.2,Math.max(-.2,drag.py+(e.clientY-drag.y)/r.height));
+  layout();
+});
+stage.addEventListener('pointerup',()=>drag=null);
+stage.addEventListener('pointercancel',()=>drag=null);
+
+$('flip').onclick=()=>{facing=facing==='user'?'environment':'user';start()};
+
+$('shot').onclick=()=>{
+  const W=cam.videoWidth,H=cam.videoHeight;
+  if(!W)return;
+  const c=document.createElement('canvas');c.width=W;c.height=H;
+  const x=c.getContext('2d');
+  x.save();
+  if(facing==='user'){x.translate(W,0);x.scale(-1,1)}
+  x.drawImage(cam,0,0,W,H);
+  x.restore();
+  if(img&&$('inc').checked){
+    const w=$('sz').value/100*W,h=w*img.naturalHeight/img.naturalWidth;
+    x.globalAlpha=$('op').value/100;
+    x.drawImage(img,px*W-w/2,py*H-h/2,w,h);
+    x.globalAlpha=1;
+  }
+  c.toBlob(b=>{
+    blob=b;
+    $('out').src=URL.createObjectURL(b);
+    $('res').hidden=false;
+  },'image/jpeg',.92);
+};
+
+$('close').onclick=()=>{$('res').hidden=true};
+$('share').onclick=async()=>{
+  try{
+    const f=new File([blob],'photo.jpg',{type:'image/jpeg'});
+    if(navigator.canShare&&navigator.canShare({files:[f]})){await navigator.share({files:[f]});return}
+  }catch(e){if(e&&e.name==='AbortError')return}
+  $('hint').textContent='이 기기에서는 공유가 지원되지 않습니다. 사진을 길게 누르거나 오른쪽 클릭해서 저장해 주세요.';
+};
+
+fit();start();
+</script>
+</body>
+</html>
